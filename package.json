@@ -1,0 +1,10 @@
+{
+  "name": "mpi",
+  "version": "1.0.0",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./index.ts"],
+    "messages": "read-only",
+    "themes": ["./mpi.json"]
+  }
+}
