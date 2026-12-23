@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { diffWordsWithSpace } from "diff";
-import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, getLanguageFromPath, highlightCode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 type DiffRow = { left: string; right: string; removed?: boolean; added?: boolean };
@@ -92,12 +92,17 @@ export default function (pi: ExtensionAPI) {
           ?? new Text(result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"), 0, 0);
         if (context.isError || options.isPartial || typeof diff !== "string" || !diff) return fallback();
         const rows = splitDiff(diff);
+        const path = (context.args as { path?: string } | undefined)?.path;
+        const language = path ? getLanguageFromPath(path) : undefined;
+        const code = (text: string) => text.replace(/^\s*\d+ /, "").replaceAll("\t", "    ");
+        const highlightedLeft = highlightCode(rows.map((row) => code(row.left)).join("\n"), language);
+        const highlightedRight = highlightCode(rows.map((row) => code(row.right)).join("\n"), language);
         return {
           invalidate() {},
           render(width: number) {
             if (width < 40) return fallback().render(width);
-            const leftWidth = Math.floor((width - 3) / 2);
-            const rightWidth = width - 3 - leftWidth;
+            const leftWidth = Math.floor((width - 5) / 2);
+            const rightWidth = width - 5 - leftWidth;
             const cell = (text: string, columns: number) => {
               const clipped = truncateToWidth(text, columns);
               return clipped + " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
@@ -106,28 +111,38 @@ export default function (pi: ExtensionAPI) {
               /^\s*(\d+) /.exec(row.left)?.[1].length ?? 0,
               /^\s*(\d+) /.exec(row.right)?.[1].length ?? 0), 2));
             const gutterWidth = numberWidth + 3;
-            const lines = [theme.fg("muted", `${cell("Before", leftWidth)} │ After`)];
-            for (const row of options.expanded ? rows : rows.slice(0, 20)) {
+            const lines: string[] = [];
+            for (const [index, row] of (options.expanded ? rows : rows.slice(0, 20)).entries()) {
               const leftNumber = /^\s*(\d+) /.exec(row.left);
               const rightNumber = /^\s*(\d+) /.exec(row.right);
-              let leftText = row.left.slice(leftNumber?.[0].length ?? 0).replaceAll("\t", "    ");
-              let rightText = row.right.slice(rightNumber?.[0].length ?? 0).replaceAll("\t", "    ");
-              if (row.removed && row.added) {
-                const changes = diffWordsWithSpace(leftText, rightText);
-                leftText = changes.filter((part) => !part.added)
-                  .map((part) => part.removed ? `\x1b[48;5;88m${theme.bold(part.value)}\x1b[49m` : part.value).join("");
-                rightText = changes.filter((part) => !part.removed)
-                  .map((part) => part.added ? `\x1b[48;5;28m${theme.bold(part.value)}\x1b[49m` : part.value).join("");
+              let leftText = highlightedLeft[index] ?? "";
+              let rightText = highlightedRight[index] ?? "";
+              if (row.removed || row.added) {
+                const changes = diffWordsWithSpace(code(row.left), code(row.right));
+                const overlay = (highlighted: string, added: boolean) => {
+                  let column = 0;
+                  return changes.filter((part) => added ? !part.removed : !part.added).map((part) => {
+                    const start = column;
+                    column += visibleWidth(part.value);
+                    const text = sliceByColumn(highlighted, start, column);
+                    return (added ? part.added : part.removed)
+                      ? `\x1b[48;5;${added ? 28 : 88}m${text}\x1b[49m`
+                      : text;
+                  }).join("");
+                };
+                leftText = overlay(leftText, false);
+                rightText = overlay(rightText, true);
               }
               const left = wrapTextWithAnsi(leftText, leftWidth - gutterWidth);
               const right = wrapTextWithAnsi(rightText, rightWidth - gutterWidth);
               const panel = (text: string, columns: number, number: string, changed: boolean | undefined, added: boolean) => {
-                const gutter = theme.fg("muted", `${number.slice(-numberWidth).padStart(numberWidth)} │ `);
-                const content = theme.fg(changed ? (added ? "toolDiffAdded" : "toolDiffRemoved") : "toolDiffContext", cell(text, columns - gutterWidth));
+                const gutter = theme.fg(changed ? (added ? "toolDiffAdded" : "toolDiffRemoved") : "muted", number.slice(-numberWidth).padStart(numberWidth))
+                  + theme.fg("muted", " │ ");
+                const content = theme.fg("toolDiffContext", cell(text, columns - gutterWidth));
                 return gutter + content;
               };
               for (let i = 0; i < Math.max(left.length, right.length); i++) {
-                lines.push(panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)
+                lines.push(theme.fg("muted", "│ ") + panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)
                   + theme.fg("muted", " │ ")
                   + panel(right[i] ?? "", rightWidth, i === 0 ? rightNumber?.[1] ?? "" : "", row.added, true));
               }

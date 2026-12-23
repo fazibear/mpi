@@ -7,6 +7,12 @@ import { stripTypeScriptTypes } from "node:module";
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
   .replace('from "diff"', `from ${JSON.stringify(import.meta.resolve("diff"))}`)
   .replace(/import .* from "@earendil-works\/pi-coding-agent";/, `
+    export const highlights = [];
+    const getLanguageFromPath = (path) => path.endsWith('.ts') ? 'typescript' : undefined;
+    const highlightCode = (code, language) => {
+      highlights.push({ code, language });
+      return code.split('\\n').map((line) => '\\x1b[36m' + line + '\\x1b[39m');
+    };
     class CustomEditor {
       borderColor = (text) => text;
       text = '';
@@ -23,7 +29,10 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
     import { stripVTControlCharacters as stripAnsi } from 'node:util';
     const visibleWidth = (text) => [...stripAnsi(text)].length;
     const truncateToWidth = (text, width) => [...stripAnsi(text)].slice(0, width).join('');
-    const sliceByColumn = (text, start, end) => [...stripAnsi(text)].slice(start, end).join('');
+    const sliceByColumn = (text, start, end) => {
+      const sliced = [...stripAnsi(text)].slice(start, end).join('');
+      return text.includes('\\x1b[36m') ? '\\x1b[36m' + sliced + '\\x1b[39m' : sliced;
+    };
     export const wrappedInputs = [];
     const wrapTextWithAnsi = (text, width) => {
       wrappedInputs.push(text);
@@ -38,7 +47,7 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
       invalidate() {}
     }
   `);
-const { default: extension, wrappedInputs } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
+const { default: extension, wrappedInputs, highlights } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
 const handlers = {};
 let resolveRenderer;
 extension({
@@ -141,30 +150,37 @@ const original = {
 assert.equal(resolveRenderer("write", () => original), original);
 const renderer = resolveRenderer("edit", () => original);
 assert.equal(renderer.renderCall, original.renderCall);
-const renderContext = { isError: false, keyHint: () => "Ctrl+E to expand" };
+const renderContext = { isError: false, args: { path: "index.ts" }, keyHint: () => "Ctrl+E to expand" };
 const renderDiff = (diff, expanded = true, width = 80) => renderer.renderResult(
   { content: [], details: { diff } }, { expanded, isPartial: false }, ctx.ui.theme, renderContext,
 ).render(width).map(stripVTControlCharacters);
 const diff = " 1 same\n-2 old\n+2 new\n+3 extra\n 3 after\n   ...\n-9 gone";
 const lines = renderDiff(diff);
-assert.ok(lines[0].includes("Before") && lines[0].includes("After"));
-assert.match(lines[2], /2 │ old\s+│\s+2 │ new/);
-assert.match(lines[3], /^\s+│\s+│\s+3 │ extra/);
-assert.match(lines[4], /3 │ after\s+│\s+4 │ after/);
-assert.match(lines[6], /9 │ gone\s+│\s+│\s*$/);
-assert.ok(colors.some(([role, text]) => role === "toolDiffRemoved" && text.includes("old")));
-assert.ok(colors.some(([role, text]) => role === "toolDiffAdded" && text.includes("new")));
-assert.match(renderDiff("-1 a\n-2 b\n+1 c\n 3 tail")[3], /3 │ tail\s+│\s+2 │ tail/);
+assert.equal(highlights.at(-1).language, "typescript");
+assert.ok(highlights.at(-1).code.includes("new\nextra"));
+assert.ok(!lines.some((line) => /Before|After/.test(line)));
+assert.match(lines[1], /2 │ old\s+│\s+2 │ new/);
+assert.match(lines[2], /^│\s+│\s+│\s+3 │ extra/);
+assert.ok(lines.every((line) => line.startsWith("│ ")));
+assert.match(lines[3], /3 │ after\s+│\s+4 │ after/);
+assert.match(lines[5], /9 │ gone\s+│\s+│\s*$/);
+assert.ok(colors.some(([role, text]) => role === "toolDiffRemoved" && text.trim() === "2"));
+assert.ok(colors.some(([role, text]) => role === "toolDiffAdded" && text.trim() === "2"));
+assert.ok(!colors.some(([role, text]) => (role === "toolDiffRemoved" || role === "toolDiffAdded") && text.includes(" │ ")));
+assert.match(renderDiff("-1 a\n-2 b\n+1 c\n 3 tail")[2], /3 │ tail\s+│\s+2 │ tail/);
 bold.length = 0;
+colors.length = 0;
 wrappedInputs.length = 0;
-assert.match(renderDiff("-1 const old = 1;\n+1 const next = 1;")[1], /1 │ const old = 1;\s+│\s+1 │ const next = 1;/);
-assert.deepEqual(bold, ["old", "next"]);
-assert.ok(wrappedInputs.includes("const \x1b[48;5;88m\x1b[1mold\x1b[22m\x1b[49m = 1;"));
-assert.ok(wrappedInputs.includes("const \x1b[48;5;28m\x1b[1mnext\x1b[22m\x1b[49m = 1;"));
+assert.match(renderDiff("-1 const old = 1;\n+1 const next = 1;")[0], /1 │ const old = 1;\s+│\s+1 │ const next = 1;/);
+assert.deepEqual(bold, []);
+assert.ok(wrappedInputs.some((text) => text.includes("\x1b[48;5;88m\x1b[36mold\x1b[39m\x1b[49m")));
+assert.ok(wrappedInputs.some((text) => text.includes("\x1b[48;5;28m\x1b[36mnext\x1b[39m\x1b[49m")));
+assert.ok(!colors.some(([role, text]) => (role === "toolDiffRemoved" || role === "toolDiffAdded") && text.includes("const")));
+assert.ok(wrappedInputs.every((text) => !/\x1b\[48;5;\d+m\x1b\[36mconst/.test(text)));
 const styled = renderer.renderResult({ content: [], details: { diff } }, { expanded: true }, ctx.ui.theme, renderContext).render(80);
 assert.ok(styled.every((line) => !/\x1b\[(?:4[0-9]|10[0-7])(?:;\d+)*m/.test(line)));
-assert.match(renderDiff("+1 inserted")[1], /^\s+│\s+│\s+1 │ inserted/);
-assert.match(renderDiff("-1 deleted")[1], /1 │ deleted\s+│\s+│\s*$/);
+assert.match(renderDiff("+1 inserted")[0], /^│\s+│\s+│\s+1 │ inserted/);
+assert.match(renderDiff("-1 deleted")[0], /1 │ deleted\s+│\s+│\s*$/);
 for (const width of [40, 41, 80, 120]) {
   const wrapped = renderDiff(`-1 ${"x".repeat(150)}\n+1 new\tvalue`, true, width);
   assert.ok(wrapped.length > 2);
@@ -172,7 +188,7 @@ for (const width of [40, 41, 80, 120]) {
   assert.ok(!wrapped.join("\n").includes("\t"));
 }
 const largeDiff = Array.from({ length: 25 }, (_, i) => `+${i + 1} line`).join("\n");
-assert.equal(renderDiff(largeDiff, true).length, 26);
+assert.equal(renderDiff(largeDiff, true).length, 25);
 assert.ok(renderDiff(largeDiff, false).at(-1).includes("5 more rows (Ctrl+E to expand)"));
 assert.deepEqual(renderDiff(diff, true, 39), ["original result"]);
 for (const [result, options, context] of [
