@@ -105,7 +105,7 @@ export default function (pi: ExtensionAPI) {
             const rightWidth = width - 5 - leftWidth;
             const cell = (text: string, columns: number) => {
               const clipped = truncateToWidth(text, columns);
-              return clipped + " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
+              return clipped + "\x1b[49m" + " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
             };
             const numberWidth = Math.min(leftWidth - 4, rows.reduce((width, row) => Math.max(width,
               /^\s*(\d+) /.exec(row.left)?.[1].length ?? 0,
@@ -139,7 +139,7 @@ export default function (pi: ExtensionAPI) {
                 const gutter = theme.fg(changed ? (added ? "toolDiffAdded" : "toolDiffRemoved") : "muted", number.slice(-numberWidth).padStart(numberWidth))
                   + theme.fg("muted", " │ ");
                 const content = theme.fg("toolDiffContext", cell(text, columns - gutterWidth));
-                return gutter + content;
+                return "\x1b[49m" + gutter + content;
               };
               for (let i = 0; i < Math.max(left.length, right.length); i++) {
                 lines.push(theme.fg("muted", "│ ") + panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)

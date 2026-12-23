@@ -178,7 +178,9 @@ assert.ok(wrappedInputs.some((text) => text.includes("\x1b[48;5;28m\x1b[36mnext\
 assert.ok(!colors.some(([role, text]) => (role === "toolDiffRemoved" || role === "toolDiffAdded") && text.includes("const")));
 assert.ok(wrappedInputs.every((text) => !/\x1b\[48;5;\d+m\x1b\[36mconst/.test(text)));
 const styled = renderer.renderResult({ content: [], details: { diff } }, { expanded: true }, ctx.ui.theme, renderContext).render(80);
-assert.ok(styled.every((line) => !/\x1b\[(?:4[0-9]|10[0-7])(?:;\d+)*m/.test(line)));
+assert.ok(styled.every((line) => !/\x1b\[(?:4[0-8]|10[0-7])(?:;\d+)*m/.test(line)));
+assert.ok(styled.every((line) => /\x1b\[49m * │ \x1b\[49m/.test(line)));
+assert.ok(styled.every((line) => /\x1b\[49m *$/.test(line)));
 assert.match(renderDiff("+1 inserted")[0], /^│\s+│\s+│\s+1 │ inserted/);
 assert.match(renderDiff("-1 deleted")[0], /1 │ deleted\s+│\s+│\s*$/);
 for (const width of [40, 41, 80, 120]) {
