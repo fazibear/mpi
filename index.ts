@@ -1,6 +1,43 @@
 import { homedir } from "node:os";
+import { diffWordsWithSpace } from "diff";
 import { CustomEditor, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { sliceByColumn, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { Text, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+
+type DiffRow = { left: string; right: string; removed?: boolean; added?: boolean };
+
+function splitDiff(diff: string): DiffRow[] {
+  const rows: DiffRow[] = [];
+  let removed: string[] = [];
+  let added: string[] = [];
+  let delta = 0;
+  const flush = () => {
+    for (let i = 0; i < Math.max(removed.length, added.length); i++) {
+      rows.push({ left: removed[i] ?? "", right: added[i] ?? "", removed: i < removed.length, added: i < added.length });
+    }
+    delta += added.length - removed.length;
+    removed = [];
+    added = [];
+  };
+  for (const line of diff.split("\n")) {
+    const match = /^([ +\-])(\s*\d+) (.*)$/.exec(line);
+    if (match?.[1] === "-") {
+      if (added.length) flush();
+      removed.push(`${match[2]} ${match[3]}`);
+    } else if (match?.[1] === "+") {
+      added.push(`${match[2]} ${match[3]}`);
+    } else {
+      flush();
+      if (match) {
+        const number = String(Number(match[2]) + delta).padStart(match[2].length);
+        rows.push({ left: `${match[2]} ${match[3]}`, right: `${number} ${match[3]}` });
+      } else {
+        rows.push({ left: line, right: line });
+      }
+    }
+  }
+  flush();
+  return rows;
+}
 
 class PromptEditor extends CustomEditor {
   left = () => "";
@@ -44,6 +81,67 @@ class PromptEditor extends CustomEditor {
 }
 
 export default function (pi: ExtensionAPI) {
+  pi.registerToolRenderer((name, next) => {
+    const original = next();
+    if (name !== "edit") return original;
+    return {
+      ...original,
+      renderResult(result, options, theme, context) {
+        const diff = (result.details as { diff?: string } | undefined)?.diff;
+        const fallback = () => original?.renderResult?.(result, options, theme, context)
+          ?? new Text(result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n"), 0, 0);
+        if (context.isError || options.isPartial || typeof diff !== "string" || !diff) return fallback();
+        const rows = splitDiff(diff);
+        return {
+          invalidate() {},
+          render(width: number) {
+            if (width < 40) return fallback().render(width);
+            const leftWidth = Math.floor((width - 3) / 2);
+            const rightWidth = width - 3 - leftWidth;
+            const cell = (text: string, columns: number) => {
+              const clipped = truncateToWidth(text, columns);
+              return clipped + " ".repeat(Math.max(0, columns - visibleWidth(clipped)));
+            };
+            const numberWidth = Math.min(leftWidth - 4, rows.reduce((width, row) => Math.max(width,
+              /^\s*(\d+) /.exec(row.left)?.[1].length ?? 0,
+              /^\s*(\d+) /.exec(row.right)?.[1].length ?? 0), 2));
+            const gutterWidth = numberWidth + 3;
+            const lines = [theme.fg("muted", `${cell("Before", leftWidth)} │ After`)];
+            for (const row of options.expanded ? rows : rows.slice(0, 20)) {
+              const leftNumber = /^\s*(\d+) /.exec(row.left);
+              const rightNumber = /^\s*(\d+) /.exec(row.right);
+              let leftText = row.left.slice(leftNumber?.[0].length ?? 0).replaceAll("\t", "    ");
+              let rightText = row.right.slice(rightNumber?.[0].length ?? 0).replaceAll("\t", "    ");
+              if (row.removed && row.added) {
+                const changes = diffWordsWithSpace(leftText, rightText);
+                leftText = changes.filter((part) => !part.added)
+                  .map((part) => part.removed ? `\x1b[48;5;88m${theme.bold(part.value)}\x1b[49m` : part.value).join("");
+                rightText = changes.filter((part) => !part.removed)
+                  .map((part) => part.added ? `\x1b[48;5;28m${theme.bold(part.value)}\x1b[49m` : part.value).join("");
+              }
+              const left = wrapTextWithAnsi(leftText, leftWidth - gutterWidth);
+              const right = wrapTextWithAnsi(rightText, rightWidth - gutterWidth);
+              const panel = (text: string, columns: number, number: string, changed: boolean | undefined, added: boolean) => {
+                const gutter = theme.fg("muted", `${number.slice(-numberWidth).padStart(numberWidth)} │ `);
+                const content = theme.fg(changed ? (added ? "toolDiffAdded" : "toolDiffRemoved") : "toolDiffContext", cell(text, columns - gutterWidth));
+                return gutter + content;
+              };
+              for (let i = 0; i < Math.max(left.length, right.length); i++) {
+                lines.push(panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)
+                  + theme.fg("muted", " │ ")
+                  + panel(right[i] ?? "", rightWidth, i === 0 ? rightNumber?.[1] ?? "" : "", row.added, true));
+              }
+            }
+            if (!options.expanded && rows.length > 20) {
+              lines.push(truncateToWidth(theme.fg("muted", `… ${rows.length - 20} more rows (${context.keyHint("app.tools.expand", "to expand")})`), width));
+            }
+            return lines;
+          },
+        };
+      },
+    };
+  });
+
   let fiveHour = "?";
   let sevenDay = "?";
 

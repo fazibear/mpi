@@ -1,10 +1,20 @@
 {
   "name": "mpi",
+  "description": "A Pi extension package",
   "version": "1.0.0",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package"
+  ],
   "pi": {
-    "extensions": ["./index.ts"],
+    "extensions": [
+      "./index.ts"
+    ],
     "messages": "read-only",
-    "themes": ["./mpi.json"]
+    "themes": [
+      "./mpi.json"
+    ]
+  },
+  "dependencies": {
+    "diff": "^9.0.0"
   }
 }

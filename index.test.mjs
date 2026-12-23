@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 
 // Exercise the extension without installing a second copy of Pi's UI runtime.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
+  .replace('from "diff"', `from ${JSON.stringify(import.meta.resolve("diff"))}`)
   .replace(/import .* from "@earendil-works\/pi-coding-agent";/, `
     class CustomEditor {
       borderColor = (text) => text;
@@ -22,15 +24,31 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
     const visibleWidth = (text) => [...stripAnsi(text)].length;
     const truncateToWidth = (text, width) => [...stripAnsi(text)].slice(0, width).join('');
     const sliceByColumn = (text, start, end) => [...stripAnsi(text)].slice(start, end).join('');
+    export const wrappedInputs = [];
+    const wrapTextWithAnsi = (text, width) => {
+      wrappedInputs.push(text);
+      const chars = [...stripAnsi(text)];
+      const lines = [];
+      for (let i = 0; i < chars.length; i += width) lines.push(chars.slice(i, i + width).join(''));
+      return lines.length ? lines : [''];
+    };
+    class Text {
+      constructor(text) { this.text = text; }
+      render(width) { return wrapTextWithAnsi(this.text, width); }
+      invalidate() {}
+    }
   `);
-const { default: extension } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
+const { default: extension, wrappedInputs } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
 const handlers = {};
+let resolveRenderer;
 extension({
+  registerToolRenderer(resolver) { resolveRenderer = resolver; },
   on(name, handler) { handlers[name] = handler; },
   getThinkingLevel: () => "minimal",
 });
 let editor;
 const colors = [];
+const bold = [];
 const ctx = {
   mode: "tui",
   cwd: "/tmp/project",
@@ -38,8 +56,9 @@ const ctx = {
   model: { id: "gpt-6.1-sol", provider: "openai-codex" },
   ui: {
     theme: {
+      bold(text) { bold.push(text); return `\x1b[1m${text}\x1b[22m`; },
       fg(role, text) {
-        assert.ok(["warning", "mdLink", "success", "accent", "muted", "mdCode"].includes(role), `Unknown theme color: ${role}`);
+        assert.ok(["warning", "mdLink", "success", "accent", "muted", "mdCode", "toolDiffRemoved", "toolDiffAdded", "toolDiffContext"].includes(role), `Unknown theme color: ${role}`);
         colors.push([role, text]);
         return text;
       },
@@ -114,4 +133,55 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
-console.log("Prompt layout, overflow, quotas, border and mouse checks passed");
+// Rendering is display-only: preserve other tools, the edit header and fallback output.
+const original = {
+  renderCall: () => "original header",
+  renderResult: () => ({ render: () => ["original result"], invalidate() {} }),
+};
+assert.equal(resolveRenderer("write", () => original), original);
+const renderer = resolveRenderer("edit", () => original);
+assert.equal(renderer.renderCall, original.renderCall);
+const renderContext = { isError: false, keyHint: () => "Ctrl+E to expand" };
+const renderDiff = (diff, expanded = true, width = 80) => renderer.renderResult(
+  { content: [], details: { diff } }, { expanded, isPartial: false }, ctx.ui.theme, renderContext,
+).render(width).map(stripVTControlCharacters);
+const diff = " 1 same\n-2 old\n+2 new\n+3 extra\n 3 after\n   ...\n-9 gone";
+const lines = renderDiff(diff);
+assert.ok(lines[0].includes("Before") && lines[0].includes("After"));
+assert.match(lines[2], /2 │ old\s+│\s+2 │ new/);
+assert.match(lines[3], /^\s+│\s+│\s+3 │ extra/);
+assert.match(lines[4], /3 │ after\s+│\s+4 │ after/);
+assert.match(lines[6], /9 │ gone\s+│\s+│\s*$/);
+assert.ok(colors.some(([role, text]) => role === "toolDiffRemoved" && text.includes("old")));
+assert.ok(colors.some(([role, text]) => role === "toolDiffAdded" && text.includes("new")));
+assert.match(renderDiff("-1 a\n-2 b\n+1 c\n 3 tail")[3], /3 │ tail\s+│\s+2 │ tail/);
+bold.length = 0;
+wrappedInputs.length = 0;
+assert.match(renderDiff("-1 const old = 1;\n+1 const next = 1;")[1], /1 │ const old = 1;\s+│\s+1 │ const next = 1;/);
+assert.deepEqual(bold, ["old", "next"]);
+assert.ok(wrappedInputs.includes("const \x1b[48;5;88m\x1b[1mold\x1b[22m\x1b[49m = 1;"));
+assert.ok(wrappedInputs.includes("const \x1b[48;5;28m\x1b[1mnext\x1b[22m\x1b[49m = 1;"));
+const styled = renderer.renderResult({ content: [], details: { diff } }, { expanded: true }, ctx.ui.theme, renderContext).render(80);
+assert.ok(styled.every((line) => !/\x1b\[(?:4[0-9]|10[0-7])(?:;\d+)*m/.test(line)));
+assert.match(renderDiff("+1 inserted")[1], /^\s+│\s+│\s+1 │ inserted/);
+assert.match(renderDiff("-1 deleted")[1], /1 │ deleted\s+│\s+│\s*$/);
+for (const width of [40, 41, 80, 120]) {
+  const wrapped = renderDiff(`-1 ${"x".repeat(150)}\n+1 new\tvalue`, true, width);
+  assert.ok(wrapped.length > 2);
+  assert.ok(wrapped.every((line) => [...line].length <= width));
+  assert.ok(!wrapped.join("\n").includes("\t"));
+}
+const largeDiff = Array.from({ length: 25 }, (_, i) => `+${i + 1} line`).join("\n");
+assert.equal(renderDiff(largeDiff, true).length, 26);
+assert.ok(renderDiff(largeDiff, false).at(-1).includes("5 more rows (Ctrl+E to expand)"));
+assert.deepEqual(renderDiff(diff, true, 39), ["original result"]);
+for (const [result, options, context] of [
+  [{ content: [], details: {} }, {}, renderContext],
+  [{ content: [], details: { diff } }, { isPartial: true }, renderContext],
+  [{ content: [], details: { diff } }, {}, { ...renderContext, isError: true }],
+]) {
+  assert.deepEqual(renderer.renderResult(result, options, ctx.ui.theme, context).render(80), ["original result"]);
+}
+const withoutOriginal = resolveRenderer("edit", () => undefined);
+assert.deepEqual(withoutOriginal.renderResult({ content: [{ type: "text", text: "failed" }] }, {}, ctx.ui.theme, renderContext).render(80), ["failed"]);
+console.log("Prompt layout, quotas, mouse and side-by-side diff checks passed");
