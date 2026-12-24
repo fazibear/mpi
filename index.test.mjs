@@ -6,7 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 // Exercise the extension without installing a second copy of Pi's UI runtime.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
   .replace('import { readFile } from "node:fs/promises";', 'const readFile = async () => JSON.stringify(testOptions);')
-  .replace('process.stdout.write(',  'terminalWrites.push(')
+  .replace('process.stdout.write(', 'terminalWrites.push(')
   .replace('import { homedir }', 'export const terminalWrites = []; export const testOptions = {};\nimport { homedir }')
   .replace('from "diff"', `from ${JSON.stringify(import.meta.resolve("diff"))}`)
   .replace(/import .* from "@earendil-works\/pi-coding-agent";/, `
@@ -127,10 +127,12 @@ ctx.getContextUsage = () => ({ percent: 0 });
 assert.ok(editor.right().includes(" 󰧑 0%"));
 ctx.getContextUsage = () => ({ percent: 24.6 });
 assert.ok(colors.some(([role, text]) => role === "mdLink" && text === " 󱎫 ?%/?%"));
-handlers.after_provider_response({ headers: {
-  "x-codex-primary-used-percent": "25",
-  "x-codex-secondary-used-percent": "60",
-} }, ctx);
+handlers.after_provider_response({
+  headers: {
+    "x-codex-primary-used-percent": "25",
+    "x-codex-secondary-used-percent": "60",
+  }
+}, ctx);
 assert.ok(editor.render(100)[1].endsWith("75%/40% "));
 handlers.after_provider_response({ headers: { "x-codex-primary-used-percent": "bad" } }, ctx);
 assert.ok(editor.render(100)[1].endsWith("75%/40% "));
@@ -160,15 +162,23 @@ try {
     assert.equal(url, "https://example.test/codex/wham/usage");
     assert.equal(options.headers.Authorization, `Bearer ${token}`);
     assert.equal(options.headers["chatgpt-account-id"], "test-account");
-    return { ok: true, json: async () => ({ rate_limit: {
-      primary_window: { used_percent: 12 }, secondary_window: { used_percent: 34 },
-    } }) };
+    return {
+      ok: true, json: async () => ({
+        rate_limit: {
+          primary_window: { used_percent: 12 }, secondary_window: { used_percent: 34 },
+        }
+      })
+    };
   };
   await handlers.session_start({}, ctx);
   assert.ok(editor.render(100)[1].endsWith("88%/66% "));
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ rate_limit: {
-    primary_window: { used_percent: 20 }, secondary_window: { used_percent: -1 },
-  } }) });
+  globalThis.fetch = async () => ({
+    ok: true, json: async () => ({
+      rate_limit: {
+        primary_window: { used_percent: 20 }, secondary_window: { used_percent: -1 },
+      }
+    })
+  });
   await handlers.agent_end({}, ctx);
   assert.ok(editor.render(100)[1].endsWith("80%/66% "));
   globalThis.fetch = async () => { throw new Error("offline"); };
@@ -192,7 +202,7 @@ assert.ok(editor.right().startsWith("󰚩 gpt-6.1-sol"));
 // Rendering is display-only: preserve other tools, the edit header and fallback output.
 const original = {
   renderCall: () => "original header",
-  renderResult: () => ({ render: () => ["original result"], invalidate() {} }),
+  renderResult: () => ({ render: () => ["original result"], invalidate() { } }),
 };
 assert.equal(resolveRenderer("write", () => original), original);
 const renderer = resolveRenderer("edit", () => original);
