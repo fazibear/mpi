@@ -257,12 +257,12 @@ export default function (pi: ExtensionAPI) {
       let lastPublished: string | undefined;
       editor.right = () => {
         const model = ctx.model?.name ?? ctx.model?.id ?? "no-model";
-        const thinking = pi.getThinkingLevel();
+        const thinking = { off: "󰂎", minimal: "󰁺", low: "󰁼", medium: "󰁾", high: "󰂀", xhigh: "󰂂", max: "󰁹" }[pi.getThinkingLevel()];
         const quota = ctx.model?.provider === "openai-codex" ? ctx.ui.theme.fg("mdLink", ` 󱎫 ${fiveHour}%/${sevenDay}%`) : "";
         const percent = ctx.getContextUsage()?.percent;
         const context = ctx.ui.theme.fg("mdCode", ` 󰧑 ${percent == null ? "?" : Math.round(percent)}%`);
         const git = gitBranch ? ` ${ctx.ui.theme.fg("warning", gitBranch)}${gitChanges}` : "";
-        const prompt = `${ctx.ui.theme.fg("accent", `󰚩 ${model}`)} ${ctx.ui.theme.fg("accent", thinking === "minimal" ? "min" : thinking)}${context}${quota}${git} `;
+        const prompt = `${ctx.ui.theme.fg("accent", `${thinking} ${model}`)}${context}${quota}${git} `;
         if (!publishRightPrompt) return prompt;
         if (prompt !== lastPublished) {
           lastPublished = prompt;

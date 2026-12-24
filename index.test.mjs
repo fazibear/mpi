@@ -97,7 +97,7 @@ const borderColor = editor.borderColor;
 assert.ok(editor.render(100)[1].startsWith(" /tmp/project  "));
 assert.equal(editor.borderColor, borderColor);
 assert.equal(editor.left(), "\x1b[33m\x1b[39m \x1b[34m/tmp/project\x1b[39m \x1b[32m\x1b[39m ");
-assert.ok(editor.render(100)[1].endsWith("󰚩 GPT-6.1 Sol min 󰧑 25% 󱎫 ?%/?% "));
+assert.ok(editor.render(100)[1].endsWith("󰁺 GPT-6.1 Sol 󰧑 25% 󱎫 ?%/?% "));
 assert.equal(terminalWrites.length, 0);
 const inlinePrompt = editor.right();
 testOptions.mpi = { rightPrompt: "osc" };
@@ -118,8 +118,7 @@ assert.equal(terminalWrites.length, 2);
 git = { code: 1, stdout: "" };
 delete testOptions.mpi;
 await handlers.session_start({}, ctx);
-assert.ok(colors.some(([role, text]) => role === "accent" && text === "󰚩 GPT-6.1 Sol"));
-assert.ok(colors.some(([role, text]) => role === "accent" && text === "min"));
+assert.ok(colors.some(([role, text]) => role === "accent" && text === "󰁺 GPT-6.1 Sol"));
 assert.ok(colors.some(([role, text]) => role === "mdCode" && text === " 󰧑 25%"));
 ctx.getContextUsage = () => undefined;
 assert.ok(editor.right().includes(" 󰧑 ?%"));
@@ -196,9 +195,9 @@ await handlers.agent_end({}, ctx);
 assert.ok(editor.right().endsWith("80%/66%  feature/prompt "));
 git = { code: 1, stdout: "" };
 await handlers.agent_end({}, ctx);
-assert.ok(editor.right().startsWith("󰚩 GPT-6.1 Sol"));
+assert.ok(editor.right().startsWith("󰁺 GPT-6.1 Sol"));
 delete ctx.model.name;
-assert.ok(editor.right().startsWith("󰚩 gpt-6.1-sol"));
+assert.ok(editor.right().startsWith("󰁺 gpt-6.1-sol"));
 // Rendering is display-only: preserve other tools, the edit header and fallback output.
 const original = {
   renderCall: () => "original header",
