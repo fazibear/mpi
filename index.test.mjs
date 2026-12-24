@@ -5,8 +5,12 @@ import { stripTypeScriptTypes } from "node:module";
 
 // Exercise the extension without installing a second copy of Pi's UI runtime.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
+  .replace('import { readFile } from "node:fs/promises";', 'const readFile = async () => JSON.stringify(testOptions);')
+  .replace('process.stdout.write(',  'terminalWrites.push(')
+  .replace('import { homedir }', 'export const terminalWrites = []; export const testOptions = {};\nimport { homedir }')
   .replace('from "diff"', `from ${JSON.stringify(import.meta.resolve("diff"))}`)
   .replace(/import .* from "@earendil-works\/pi-coding-agent";/, `
+    const getAgentDir = () => '/tmp/pi-agent';
     export const highlights = [];
     const getLanguageFromPath = (path) => path.endsWith('.ts') ? 'typescript' : undefined;
     const highlightCode = (code, language) => {
@@ -47,7 +51,7 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
       invalidate() {}
     }
   `);
-const { default: extension, wrappedInputs, highlights } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
+const { default: extension, wrappedInputs, highlights, terminalWrites, testOptions } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
 const handlers = {};
 let resolveRenderer;
 let git = { code: 1, stdout: "" };
@@ -91,8 +95,22 @@ const ctx = {
 await handlers.session_start({}, ctx);
 const borderColor = editor.borderColor;
 assert.ok(editor.render(100)[1].startsWith(" /tmp/project  "));
+assert.equal(editor.borderColor, borderColor);
 assert.equal(editor.left(), "\x1b[33m\x1b[39m \x1b[34m/tmp/project\x1b[39m \x1b[32m\x1b[39m ");
-assert.ok(editor.render(100)[1].endsWith("󰚩 GPT-6.1 Sol min 󰧑 25% 󱎫 ?%/?%"));
+assert.ok(editor.render(100)[1].endsWith("󰚩 GPT-6.1 Sol min 󰧑 25% 󱎫 ?%/?% "));
+assert.equal(terminalWrites.length, 0);
+const inlinePrompt = editor.right();
+testOptions.mpi = { rightPrompt: "osc" };
+await handlers.session_start({}, ctx);
+assert.ok(!editor.render(100)[1].includes("GPT-6.1 Sol"));
+assert.equal(terminalWrites.length, 1);
+const [, encodedPrompt, encodedTimestamp] = /^\x1b\]1337;SetUserVar=right_status=([^\x07]+)\x07\x1b\]1337;SetUserVar=right_status_timestamp=([^\x07]+)\x07$/.exec(terminalWrites[0]);
+assert.equal(Buffer.from(encodedPrompt, "base64").toString(), inlinePrompt);
+assert.equal(editor.right(), "");
+assert.ok(Math.abs(Number(Buffer.from(encodedTimestamp, "base64").toString()) - Date.now() / 1000) < 2);
+assert.equal(terminalWrites.length, 1);
+delete testOptions.mpi;
+await handlers.session_start({}, ctx);
 assert.ok(colors.some(([role, text]) => role === "accent" && text === "󰚩 GPT-6.1 Sol"));
 assert.ok(colors.some(([role, text]) => role === "accent" && text === "min"));
 assert.ok(colors.some(([role, text]) => role === "mdCode" && text === " 󰧑 25%"));
@@ -102,14 +120,13 @@ ctx.getContextUsage = () => ({ percent: 0 });
 assert.ok(editor.right().includes(" 󰧑 0%"));
 ctx.getContextUsage = () => ({ percent: 24.6 });
 assert.ok(colors.some(([role, text]) => role === "mdLink" && text === " 󱎫 ?%/?%"));
-assert.equal(editor.borderColor, borderColor);
 handlers.after_provider_response({ headers: {
   "x-codex-primary-used-percent": "25",
   "x-codex-secondary-used-percent": "60",
 } }, ctx);
-assert.ok(editor.render(100)[1].endsWith("75%/40%"));
+assert.ok(editor.render(100)[1].endsWith("75%/40% "));
 handlers.after_provider_response({ headers: { "x-codex-primary-used-percent": "bad" } }, ctx);
-assert.ok(editor.render(100)[1].endsWith("75%/40%"));
+assert.ok(editor.render(100)[1].endsWith("75%/40% "));
 editor.text = "x".repeat(60);
 assert.ok(!editor.render(100)[1].includes("GPT-6.1 Sol"));
 editor.text = "─";
@@ -141,25 +158,25 @@ try {
     } }) };
   };
   await handlers.session_start({}, ctx);
-  assert.ok(editor.render(100)[1].endsWith("88%/66%"));
+  assert.ok(editor.render(100)[1].endsWith("88%/66% "));
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ rate_limit: {
     primary_window: { used_percent: 20 }, secondary_window: { used_percent: -1 },
   } }) });
   await handlers.agent_end({}, ctx);
-  assert.ok(editor.render(100)[1].endsWith("80%/66%"));
+  assert.ok(editor.render(100)[1].endsWith("80%/66% "));
   globalThis.fetch = async () => { throw new Error("offline"); };
   await handlers.agent_end({}, ctx);
-  assert.ok(editor.render(100)[1].endsWith("80%/66%"));
+  assert.ok(editor.render(100)[1].endsWith("80%/66% "));
 } finally {
   globalThis.fetch = originalFetch;
 }
 git = { code: 0, stdout: '## feature/prompt...origin/feature/prompt\n M index.ts\nM  index.test.mjs\n' };
 await handlers.agent_end({}, ctx);
-assert.ok(editor.render(120)[1].endsWith("80%/66%  feature/prompt +12-12"));
+assert.ok(editor.render(120)[1].endsWith("80%/66%  feature/prompt +12-12 "));
 assert.ok(colors.some(([role, text]) => role === "warning" && text === " feature/prompt"));
 git = { code: 0, stdout: '## feature/prompt\n' };
 await handlers.agent_end({}, ctx);
-assert.ok(editor.right().endsWith("80%/66%  feature/prompt"));
+assert.ok(editor.right().endsWith("80%/66%  feature/prompt "));
 git = { code: 1, stdout: "" };
 await handlers.agent_end({}, ctx);
 assert.ok(editor.right().startsWith("󰚩 GPT-6.1 Sol"));

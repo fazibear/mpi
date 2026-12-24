@@ -1,6 +1,8 @@
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { diffWordsWithSpace } from "diff";
-import { CustomEditor, getLanguageFromPath, highlightCode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, getAgentDir, getLanguageFromPath, highlightCode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 type DiffRow = { left: string; right: string; removed?: boolean; added?: boolean };
@@ -236,12 +238,16 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    const publishRightPrompt = await readFile(join(getAgentDir(), "settings.json"), "utf8")
+      .then((text) => JSON.parse(text)?.mpi?.rightPrompt === "osc")
+      .catch(() => false);
     const home = homedir();
     const cwd = ctx.cwd === home ? "~" : ctx.cwd.startsWith(home + "/") ? "~" + ctx.cwd.slice(home.length) : ctx.cwd;
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
       const editor = new PromptEditor(tui, theme, keybindings);
       editor.setPaddingX(0);
       editor.left = () => `\x1b[33m\x1b[39m \x1b[34m${cwd}\x1b[39m \x1b[32m\x1b[39m `;
+      let lastPublished: string | undefined;
       editor.right = () => {
         const model = ctx.model?.name ?? ctx.model?.id ?? "no-model";
         const thinking = pi.getThinkingLevel();
@@ -249,7 +255,14 @@ export default function (pi: ExtensionAPI) {
         const percent = ctx.getContextUsage()?.percent;
         const context = ctx.ui.theme.fg("mdCode", ` 󰧑 ${percent == null ? "?" : Math.round(percent)}%`);
         const git = gitBranch ? ` ${ctx.ui.theme.fg("warning", gitBranch)}${gitChanges}` : "";
-        return `${ctx.ui.theme.fg("accent", `󰚩 ${model}`)} ${ctx.ui.theme.fg("accent", thinking === "minimal" ? "min" : thinking)}${context}${quota}${git}`;
+        const prompt = `${ctx.ui.theme.fg("accent", `󰚩 ${model}`)} ${ctx.ui.theme.fg("accent", thinking === "minimal" ? "min" : thinking)}${context}${quota}${git} `;
+        if (!publishRightPrompt) return prompt;
+        if (prompt !== lastPublished) {
+          lastPublished = prompt;
+          const userVar = (name: string, value: string) => `\x1b]1337;SetUserVar=${name}=${Buffer.from(value).toString("base64")}\x07`;
+          process.stdout.write(userVar("right_status", prompt) + userVar("right_status_timestamp", String(Math.floor(Date.now() / 1000))));
+        }
+        return "";
       };
       return editor;
     });
