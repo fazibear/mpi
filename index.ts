@@ -199,7 +199,40 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  pi.on("agent_end", (_event, ctx) => refreshQuota(ctx));
+  let gitBranch = "";
+  let gitChanges = "";
+  // shortcut: refresh at session start and agent end; poll only if idle external edits need live updates.
+  const refreshGit = async (ctx: ExtensionContext) => {
+    if (ctx.mode !== "tui") return;
+    gitBranch = gitChanges = "";
+    try {
+      const { code, stdout } = await pi.exec("git", ["status", "--porcelain=v1", "--branch", "--untracked-files=no"], { cwd: ctx.cwd, timeout: 2000 });
+      if (code !== 0) return;
+      const [header, ...changes] = stdout.trimEnd().split("\n");
+      if (!header.startsWith("## ")) return;
+      const branch = header.slice(3).replace(/^(?:No commits yet on |Initial commit on )/, "").split("...")[0];
+      gitBranch = ` ${branch === "HEAD (no branch)" ? "detached HEAD" : branch}`;
+      if (!changes.length) return;
+      const base = /^## (?:No commits yet on |Initial commit on )/.test(header) ? "--cached" : "HEAD";
+      const diff = await pi.exec("git", ["diff", "--numstat", "--no-ext-diff", "--no-textconv", base, "--"], { cwd: ctx.cwd, timeout: 2000 });
+      if (diff.code !== 0) return;
+      let added = 0;
+      let removed = 0;
+      for (const line of diff.stdout.split("\n")) {
+        const counts = /^(\d+)\t(\d+)\t/.exec(line);
+        if (!counts) continue;
+        added += Number(counts[1]);
+        removed += Number(counts[2]);
+      }
+      if (added || removed) gitChanges = ` ${ctx.ui.theme.fg("toolDiffAdded", `+${added}`)}${ctx.ui.theme.fg("toolDiffRemoved", `-${removed}`)}`;
+    } catch {
+      // Git may be unavailable.
+    }
+  };
+
+  pi.on("agent_end", async (_event, ctx) => {
+    await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
@@ -208,13 +241,15 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
       const editor = new PromptEditor(tui, theme, keybindings);
       editor.setPaddingX(0);
-      editor.left = () => `\x1b[33m\x1b[39m \x1b[34m${cwd}\x1b[39m \x1b[32m❯\x1b[39m `;
+      editor.left = () => `\x1b[33m\x1b[39m \x1b[34m${cwd}\x1b[39m \x1b[32m\x1b[39m `;
       editor.right = () => {
-        const model = ctx.model?.id ?? "no-model";
-        const quota = ctx.model?.provider === "openai-codex" ? ctx.ui.theme.fg("mdLink", ` · left ${fiveHour}%/${sevenDay}%`) : "";
+        const model = ctx.model?.name ?? ctx.model?.id ?? "no-model";
+        const thinking = pi.getThinkingLevel();
+        const quota = ctx.model?.provider === "openai-codex" ? ctx.ui.theme.fg("mdLink", ` 󱎫 ${fiveHour}%/${sevenDay}%`) : "";
         const percent = ctx.getContextUsage()?.percent;
-        const context = ctx.ui.theme.fg("mdCode", ` · ctx ${percent == null ? "?" : Math.round(percent)}%`);
-        return `${ctx.ui.theme.fg("accent", model)} ${ctx.ui.theme.fg("muted", pi.getThinkingLevel())}${context}${quota}`;
+        const context = ctx.ui.theme.fg("mdCode", ` 󰧑 ${percent == null ? "?" : Math.round(percent)}%`);
+        const git = gitBranch ? ` ${ctx.ui.theme.fg("warning", gitBranch)}${gitChanges}` : "";
+        return `${ctx.ui.theme.fg("accent", `󰚩 ${model}`)} ${ctx.ui.theme.fg("accent", thinking === "minimal" ? "min" : thinking)}${context}${quota}${git}`;
       };
       return editor;
     });
@@ -222,6 +257,6 @@ export default function (pi: ExtensionAPI) {
       render: () => [],
       invalidate() {},
     }));
-    await refreshQuota(ctx);
+    await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
   });
 }

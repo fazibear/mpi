@@ -50,7 +50,18 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
 const { default: extension, wrappedInputs, highlights } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
 const handlers = {};
 let resolveRenderer;
+let git = { code: 1, stdout: "" };
 extension({
+  async exec(command, args, options) {
+    assert.equal(command, "git");
+    assert.equal(options.cwd, "/tmp/project");
+    if (args[0] === "diff") {
+      assert.deepEqual(args, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", "HEAD", "--"]);
+      return { code: 0, stdout: "10\t8\tindex.ts\n2\t4\tindex.test.mjs\n-\t-\timage.png\n" };
+    }
+    assert.deepEqual(args, ["status", "--porcelain=v1", "--branch", "--untracked-files=no"]);
+    return git;
+  },
   registerToolRenderer(resolver) { resolveRenderer = resolver; },
   on(name, handler) { handlers[name] = handler; },
   getThinkingLevel: () => "minimal",
@@ -62,7 +73,7 @@ const ctx = {
   mode: "tui",
   cwd: "/tmp/project",
   getContextUsage: () => ({ percent: 24.6 }),
-  model: { id: "gpt-6.1-sol", provider: "openai-codex" },
+  model: { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", provider: "openai-codex" },
   ui: {
     theme: {
       bold(text) { bold.push(text); return `\x1b[1m${text}\x1b[22m`; },
@@ -79,18 +90,18 @@ const ctx = {
 };
 await handlers.session_start({}, ctx);
 const borderColor = editor.borderColor;
-assert.ok(editor.render(100)[1].startsWith(" /tmp/project ❯ "));
-assert.equal(editor.left(), "\x1b[33m\x1b[39m \x1b[34m/tmp/project\x1b[39m \x1b[32m❯\x1b[39m ");
-assert.ok(editor.render(100)[1].endsWith("gpt-6.1-sol minimal · ctx 25% · left ?%/?%"));
-assert.ok(colors.some(([role, text]) => role === "accent" && text === "gpt-6.1-sol"));
-assert.ok(colors.some(([role, text]) => role === "muted" && text === "minimal"));
-assert.ok(colors.some(([role, text]) => role === "mdCode" && text === " · ctx 25%"));
+assert.ok(editor.render(100)[1].startsWith(" /tmp/project  "));
+assert.equal(editor.left(), "\x1b[33m\x1b[39m \x1b[34m/tmp/project\x1b[39m \x1b[32m\x1b[39m ");
+assert.ok(editor.render(100)[1].endsWith("󰚩 GPT-6.1 Sol min 󰧑 25% 󱎫 ?%/?%"));
+assert.ok(colors.some(([role, text]) => role === "accent" && text === "󰚩 GPT-6.1 Sol"));
+assert.ok(colors.some(([role, text]) => role === "accent" && text === "min"));
+assert.ok(colors.some(([role, text]) => role === "mdCode" && text === " 󰧑 25%"));
 ctx.getContextUsage = () => undefined;
-assert.ok(editor.right().includes(" · ctx ?%"));
+assert.ok(editor.right().includes(" 󰧑 ?%"));
 ctx.getContextUsage = () => ({ percent: 0 });
-assert.ok(editor.right().includes(" · ctx 0%"));
+assert.ok(editor.right().includes(" 󰧑 0%"));
 ctx.getContextUsage = () => ({ percent: 24.6 });
-assert.ok(colors.some(([role, text]) => role === "mdLink" && text === " · left ?%/?%"));
+assert.ok(colors.some(([role, text]) => role === "mdLink" && text === " 󱎫 ?%/?%"));
 assert.equal(editor.borderColor, borderColor);
 handlers.after_provider_response({ headers: {
   "x-codex-primary-used-percent": "25",
@@ -100,7 +111,7 @@ assert.ok(editor.render(100)[1].endsWith("75%/40%"));
 handlers.after_provider_response({ headers: { "x-codex-primary-used-percent": "bad" } }, ctx);
 assert.ok(editor.render(100)[1].endsWith("75%/40%"));
 editor.text = "x".repeat(60);
-assert.ok(!editor.render(100)[1].includes("gpt-6.1-sol"));
+assert.ok(!editor.render(100)[1].includes("GPT-6.1 Sol"));
 editor.text = "─";
 assert.ok(editor.render(100)[1].includes("─"));
 assert.ok(!editor.render(100)[0].includes("─"));
@@ -142,6 +153,18 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
+git = { code: 0, stdout: '## feature/prompt...origin/feature/prompt\n M index.ts\nM  index.test.mjs\n' };
+await handlers.agent_end({}, ctx);
+assert.ok(editor.render(120)[1].endsWith("80%/66%  feature/prompt +12-12"));
+assert.ok(colors.some(([role, text]) => role === "warning" && text === " feature/prompt"));
+git = { code: 0, stdout: '## feature/prompt\n' };
+await handlers.agent_end({}, ctx);
+assert.ok(editor.right().endsWith("80%/66%  feature/prompt"));
+git = { code: 1, stdout: "" };
+await handlers.agent_end({}, ctx);
+assert.ok(editor.right().startsWith("󰚩 GPT-6.1 Sol"));
+delete ctx.model.name;
+assert.ok(editor.right().startsWith("󰚩 gpt-6.1-sol"));
 // Rendering is display-only: preserve other tools, the edit header and fallback output.
 const original = {
   renderCall: () => "original header",
