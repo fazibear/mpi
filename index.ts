@@ -159,6 +159,7 @@ export default function (pi: ExtensionAPI) {
     };
   });
 
+  let publishStatus: (() => void) | undefined;
   let fiveHour = "?";
   let sevenDay = "?";
 
@@ -173,6 +174,7 @@ export default function (pi: ExtensionAPI) {
       const used = Number(raw);
       if (Number.isFinite(used) && used >= 0 && used <= 100) set(String(Math.round(100 - used)));
     }
+    publishStatus?.();
   });
 
   const refreshQuota = async (ctx: ExtensionContext) => {
@@ -234,7 +236,12 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("agent_end", async (_event, ctx) => {
     await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
+    publishStatus?.();
   });
+
+  pi.on("model_select", () => { publishStatus?.(); });
+  pi.on("thinking_level_select", () => { publishStatus?.(); });
+  pi.on("session_shutdown", () => { publishStatus = undefined; });
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
@@ -264,6 +271,7 @@ export default function (pi: ExtensionAPI) {
         }
         return "";
       };
+      publishStatus = publishRightPrompt ? () => { editor.right(); } : undefined;
       return editor;
     });
     ctx.ui.setFooter(() => ({
@@ -271,5 +279,6 @@ export default function (pi: ExtensionAPI) {
       invalidate() {},
     }));
     await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
+    publishStatus?.();
   });
 }
