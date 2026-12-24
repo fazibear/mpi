@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { diffWordsWithSpace } from "diff";
 import { CustomEditor, getAgentDir, getLanguageFromPath, highlightCode, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Text, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Container, Text, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 type DiffRow = { left: string; right: string; removed?: boolean; added?: boolean };
 
@@ -85,9 +86,51 @@ class PromptEditor extends CustomEditor {
 export default function (pi: ExtensionAPI) {
   pi.registerToolRenderer((name, next) => {
     const original = next();
+    if (name === "bash" || name === "codemode") return {
+      ...original,
+      renderResult(result, options, theme, context) {
+        const fallback = () => original?.renderResult?.(result, options, theme, context);
+        const codemode = name === "codemode";
+        if ((codemode && options.isPartial) || result.content.some((block) => block.type !== "text")) return fallback();
+        const blocks = result.content.map((block) => block.type === "text" ? block.text : "");
+        if (codemode && /^Script (completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/.test(blocks[0] ?? "")) blocks.shift();
+        const output = blocks.join("\n");
+        const sgr = /^\x1b\[[\d;:]*m$/;
+        const parts = output.split(/(\x1b\[[\d;:]*m)/);
+        if (parts.length === 1) return fallback();
+        // Forward SGR only; shell output must not control the terminal.
+        const colored = parts.map((part) => sgr.test(part) ? part : stripVTControlCharacters(part)
+          .replace(/\r\n?/g, "\n").replaceAll("\t", "    ").replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "")).join("").trimEnd();
+        const preview = {
+          render(width: number) {
+            const lines = wrapTextWithAnsi(colored + "\x1b[0m", Math.max(1, width));
+            if (options.expanded || lines.length <= 5) return ["", ...lines];
+            const hint = (direction: string) => theme.fg("muted", truncateToWidth(`… (${lines.length - 5} ${direction} lines)`, width));
+            return codemode ? ["", ...lines.slice(0, 5), hint("more")] : ["", hint("earlier"), ...lines.slice(-5)];
+          },
+          invalidate() {},
+        };
+        if (!codemode) return preview;
+        const summary = original?.renderResult?.({ ...result, content: [] }, options, theme, context);
+        if (!(summary instanceof Container)) return fallback();
+        summary.addChild(preview);
+        if (!options.expanded) {
+          const path = (result.details as { fullOutputPath?: string } | undefined)?.fullOutputPath;
+          if (path) summary.addChild(new Text(theme.fg("muted", `Full output: ${stripVTControlCharacters(path).replace(/[\x00-\x1f\x7f-\x9f]/g, "")}`), 0, 0));
+        }
+        return summary;
+      },
+    };
     if (name !== "edit") return original;
     return {
       ...original,
+      renderCall(args, theme) {
+        // Pi's edit call renderer includes a unified preview; the result owns the only diff.
+        const { path, file_path } = (args ?? {}) as { path?: unknown; file_path?: unknown };
+        const file = path ?? file_path;
+        const label = typeof file === "string" ? stripVTControlCharacters(file).replace(/[\x00-\x1f\x7f-\x9f]/g, "") : "";
+        return new Text(`${theme.fg("toolTitle", theme.bold("edit"))}${label ? ` ${label}` : ""}`, 0, 0);
+      },
       renderResult(result, options, theme, context) {
         const diff = (result.details as { diff?: string } | undefined)?.diff;
         const fallback = () => original?.renderResult?.(result, options, theme, context)
@@ -160,19 +203,36 @@ export default function (pi: ExtensionAPI) {
   });
 
   let publishStatus: (() => void) | undefined;
-  let fiveHour = "?";
-  let sevenDay = "?";
+  const quotas = {
+    primary: { remaining: "?", resetAt: 0 },
+    secondary: { remaining: "?", resetAt: 0 },
+  };
+  const windows = ["primary", "secondary"] as const;
+  const updateQuota = (quota: typeof quotas.primary, used: unknown, resetAt: unknown, resetAfter: unknown) => {
+    if (typeof used === "number" && Number.isFinite(used) && used >= 0 && used <= 100) {
+      quota.remaining = String(Math.round(100 - used));
+    }
+    if (typeof resetAt === "number" && Number.isFinite(resetAt) && resetAt > 0) {
+      quota.resetAt = resetAt * 1000;
+    } else if (typeof resetAfter === "number" && Number.isFinite(resetAfter) && resetAfter >= 0) {
+      quota.resetAt = Date.now() + resetAfter * 1000;
+    }
+  };
+  const formatQuota = ({ remaining, resetAt }: typeof quotas.primary) => {
+    const minutes = Math.ceil((resetAt - Date.now()) / 60_000);
+    if (remaining !== "0" || minutes <= 0) return `${remaining}%`;
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor(minutes / 60) % 24;
+    const mins = minutes % 60;
+    if (days) return `${days}d${hours ? `${hours}h` : ""}`;
+    return `${hours ? `${hours}h` : ""}${mins ? `${mins}m` : ""}`;
+  };
 
   pi.on("after_provider_response", (event, ctx) => {
     if (ctx.model?.provider !== "openai-codex") return;
-    for (const [header, set] of [
-      ["x-codex-primary-used-percent", (value: string) => { fiveHour = value; }],
-      ["x-codex-secondary-used-percent", (value: string) => { sevenDay = value; }],
-    ] as const) {
-      const raw = event.headers[header];
-      if (raw == null || raw.trim() === "") continue;
-      const used = Number(raw);
-      if (Number.isFinite(used) && used >= 0 && used <= 100) set(String(Math.round(100 - used)));
+    for (const window of windows) {
+      const number = (suffix: string) => Number(event.headers[`x-codex-${window}-${suffix}`]?.trim() || NaN);
+      updateQuota(quotas[window], number("used-percent"), number("reset-at"), number("reset-after-seconds"));
     }
     publishStatus?.();
   });
@@ -193,11 +253,10 @@ export default function (pi: ExtensionAPI) {
       });
       if (!response.ok) return;
       const data = await response.json();
-      const remaining = (used: unknown, previous: string) =>
-        typeof used === "number" && Number.isFinite(used) && used >= 0 && used <= 100
-          ? String(Math.round(100 - used)) : previous;
-      fiveHour = remaining(data?.rate_limit?.primary_window?.used_percent, fiveHour);
-      sevenDay = remaining(data?.rate_limit?.secondary_window?.used_percent, sevenDay);
+      for (const window of windows) {
+        const usage = data?.rate_limit?.[`${window}_window`];
+        updateQuota(quotas[window], usage?.used_percent, usage?.reset_at, usage?.reset_after_seconds);
+      }
     } catch {
       // Keep the last known quotas when authentication or the usage endpoint is unavailable.
     }
@@ -258,7 +317,7 @@ export default function (pi: ExtensionAPI) {
       editor.right = () => {
         const model = ctx.model?.name ?? ctx.model?.id ?? "no-model";
         const thinking = { off: "󰂎", minimal: "󰁺", low: "󰁼", medium: "󰁾", high: "󰂀", xhigh: "󰂂", max: "󰁹" }[pi.getThinkingLevel()];
-        const quota = ctx.model?.provider === "openai-codex" ? ctx.ui.theme.fg("mdLink", ` 󱎫 ${fiveHour}%/${sevenDay}%`) : "";
+        const quota = ctx.model?.provider === "openai-codex" ? ctx.ui.theme.fg("mdLink", ` 󱎫 ${formatQuota(quotas.primary)}/${formatQuota(quotas.secondary)}`) : "";
         const percent = ctx.getContextUsage()?.percent;
         const context = ctx.ui.theme.fg("mdCode", ` 󰧑 ${percent == null ? "?" : Math.round(percent)}%`);
         const git = gitBranch ? ` ${ctx.ui.theme.fg("warning", gitBranch)}${gitChanges}` : "";

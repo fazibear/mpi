@@ -45,13 +45,18 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8")
       for (let i = 0; i < chars.length; i += width) lines.push(chars.slice(i, i + width).join(''));
       return lines.length ? lines : [''];
     };
+    export class Container {
+      children = [];
+      addChild(child) { this.children.push(child); }
+      render(width) { return this.children.flatMap((child) => child.render(width)); }
+    }
     class Text {
       constructor(text) { this.text = text; }
       render(width) { return wrapTextWithAnsi(this.text, width); }
       invalidate() {}
     }
   `);
-const { default: extension, wrappedInputs, highlights, terminalWrites, testOptions } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
+const { default: extension, Container, wrappedInputs, highlights, terminalWrites, testOptions } = await import("data:text/javascript," + encodeURIComponent(stripTypeScriptTypes(source)));
 const handlers = {};
 let resolveRenderer;
 let git = { code: 1, stdout: "" };
@@ -82,7 +87,7 @@ const ctx = {
     theme: {
       bold(text) { bold.push(text); return `\x1b[1m${text}\x1b[22m`; },
       fg(role, text) {
-        assert.ok(["warning", "mdLink", "success", "accent", "muted", "dim", "mdCode", "toolDiffRemoved", "toolDiffAdded", "toolDiffContext"].includes(role), `Unknown theme color: ${role}`);
+        assert.ok(["warning", "mdLink", "success", "accent", "muted", "dim", "mdCode", "toolDiffRemoved", "toolDiffAdded", "toolDiffContext", "toolTitle"].includes(role), `Unknown theme color: ${role}`);
         colors.push([role, text]);
         return text;
       },
@@ -151,6 +156,13 @@ editor.menu = ["/help", "/model"];
 assert.deepEqual(editor.render(100).slice(3), ["/help", "/model"]);
 assert.equal(editor.handleMouse({ x: 2, y: 3, width: 100 }).x, 2);
 editor.menu = [];
+handlers.after_provider_response({ headers: {
+  "x-codex-primary-used-percent": "100",
+  "x-codex-primary-reset-at": String(Math.floor(Date.now() / 1000) + 3690),
+  "x-codex-secondary-used-percent": "100",
+  "x-codex-secondary-reset-after-seconds": "90",
+} }, ctx);
+assert.ok(editor.right().endsWith("1h2m/2m "));
 const originalFetch = globalThis.fetch;
 const token = `test.${Buffer.from(JSON.stringify({
   "https://api.openai.com/auth": { chatgpt_account_id: "test-account" },
@@ -171,6 +183,13 @@ try {
   };
   await handlers.session_start({}, ctx);
   assert.ok(editor.render(100)[1].endsWith("88%/66% "));
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({
+    rate_limit: { primary_window: { used_percent: 100, reset_after_seconds: 90 },
+      secondary_window: { used_percent: 100, reset_after_seconds: 93600 } },
+  }) });
+  await handlers.agent_end({}, ctx);
+  assert.ok(editor.right().endsWith("2m/1d2h "));
+  handlers.after_provider_response({ headers: { "x-codex-secondary-used-percent": "34" } }, ctx);
   globalThis.fetch = async () => ({
     ok: true, json: async () => ({
       rate_limit: {
@@ -205,11 +224,43 @@ const original = {
 };
 assert.equal(resolveRenderer("write", () => original), original);
 const renderer = resolveRenderer("edit", () => original);
-assert.equal(renderer.renderCall, original.renderCall);
+assert.deepEqual(renderer.renderCall({ path: "index.ts" }, ctx.ui.theme).render(80).map(stripVTControlCharacters), ["edit index.ts"]);
 const renderContext = { isError: false, args: { path: "index.ts" }, keyHint: () => "Ctrl+E to expand" };
 const renderDiff = (diff, expanded = true, width = 80) => renderer.renderResult(
   { content: [], details: { diff } }, { expanded, isPartial: false }, ctx.ui.theme, renderContext,
 ).render(width).map(stripVTControlCharacters);
+const bashRenderer = resolveRenderer("bash", () => original);
+assert.equal(bashRenderer.renderCall, original.renderCall);
+const renderBash = (text, expanded) => bashRenderer.renderResult(
+  { content: [{ type: "text", text }] }, { expanded, isPartial: false }, ctx.ui.theme, renderContext,
+).render(80);
+assert.deepEqual(renderBash("plain", true), ["original result"]);
+for (const expanded of [true, false]) {
+  assert.deepEqual(renderBash("\x1b[2J\x1b[31mred\x1b[0m\x1b[10C\x07", expanded), ["", "red"]);
+  assert.equal(wrappedInputs.at(-1), "\x1b[31mred\x1b[0m\x1b[0m");
+}
+assert.ok(renderBash("\x1b[31m" + "x".repeat(480), false).includes("… (1 earlier lines)"));
+const codemodeRenderer = resolveRenderer("codemode", () => ({
+  ...original,
+  renderResult(result) {
+    assert.deepEqual(result.content, []);
+    assert.deepEqual(result.details.calls, ["git"]);
+    const summary = new Container();
+    summary.addChild({ render: () => ["git call"] });
+    return summary;
+  },
+}));
+for (const expanded of [true, false]) {
+  const rendered = codemodeRenderer.renderResult({
+    content: [
+      { type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
+      { type: "text", text: "\x1b[2J\x1b[31mred\x1b[0m" },
+    ],
+    details: { calls: ["git"] },
+  }, { expanded, isPartial: false }, ctx.ui.theme, renderContext).render(80);
+  assert.deepEqual(rendered, ["git call", "", "red"]);
+  assert.equal(wrappedInputs.at(-1), "\x1b[31mred\x1b[0m\x1b[0m");
+}
 const diff = " 1 same\n-2 old\n+2 new\n+3 extra\n 3 after\n   ...\n-9 gone";
 const lines = renderDiff(diff);
 assert.equal(highlights.at(-1).language, "typescript");
