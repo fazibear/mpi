@@ -264,7 +264,6 @@ export default function (pi: ExtensionAPI) {
 
   let gitBranch = "";
   let gitChanges = "";
-  // shortcut: refresh at session start and agent end; poll only if idle external edits need live updates.
   const refreshGit = async (ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
     gitBranch = gitChanges = "";
@@ -293,14 +292,18 @@ export default function (pi: ExtensionAPI) {
     }
   };
 
-  pi.on("agent_end", async (_event, ctx) => {
+  const refreshStatus = async (ctx: ExtensionContext) => {
     await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
     publishStatus?.();
-  });
-
+  };
+  let unwatchBranch: (() => void) | undefined;
+  pi.on("agent_end", (_event, ctx) => refreshStatus(ctx));
   pi.on("model_select", () => { publishStatus?.(); });
   pi.on("thinking_level_select", () => { publishStatus?.(); });
-  pi.on("session_shutdown", () => { publishStatus = undefined; });
+  pi.on("session_shutdown", () => {
+    unwatchBranch?.();
+    unwatchBranch = publishStatus = undefined;
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
@@ -330,14 +333,20 @@ export default function (pi: ExtensionAPI) {
         }
         return "";
       };
-      publishStatus = publishRightPrompt ? () => { editor.right(); } : undefined;
+      publishStatus = () => {
+        if (publishRightPrompt) editor.right();
+        else tui.requestRender();
+      };
       return editor;
     });
-    ctx.ui.setFooter(() => ({
-      render: () => [],
-      invalidate() {},
-    }));
-    await Promise.all([refreshQuota(ctx), refreshGit(ctx)]);
-    publishStatus?.();
+    unwatchBranch?.();
+    ctx.ui.setFooter((_tui, _theme, footerData) => {
+      unwatchBranch = footerData.onBranchChange(async () => {
+        await refreshGit(ctx);
+        publishStatus?.();
+      });
+      return { render: () => [], invalidate() {} };
+    });
+    await refreshStatus(ctx);
   });
 }

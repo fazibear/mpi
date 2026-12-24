@@ -76,6 +76,8 @@ extension({
   getThinkingLevel: () => "minimal",
 });
 let editor;
+let redraws = 0;
+const branchListeners = new Set();
 const colors = [];
 const bold = [];
 const ctx = {
@@ -93,8 +95,13 @@ const ctx = {
       },
       style(text, { fg }) { return this.fg(fg, text); },
     },
-    setEditorComponent(factory) { editor = factory(); },
-    setFooter(factory) { assert.deepEqual(factory().render(), []); },
+    setEditorComponent(factory) { editor = factory({ requestRender() { redraws++; } }); },
+    setFooter(factory) {
+      assert.deepEqual(factory(undefined, undefined, { onBranchChange(listener) {
+        branchListeners.add(listener);
+        return () => branchListeners.delete(listener);
+      } }).render(), []);
+    },
   },
 };
 await handlers.session_start({}, ctx);
@@ -215,6 +222,15 @@ assert.ok(editor.right().endsWith("80%/66%  feature/prompt "));
 git = { code: 1, stdout: "" };
 await handlers.agent_end({}, ctx);
 assert.ok(editor.right().startsWith("󰁺 GPT-6.1 Sol"));
+assert.equal(branchListeners.size, 1);
+const [branchChanged] = branchListeners;
+const previousRedraws = redraws;
+git = { code: 0, stdout: "## idle-refresh\n" };
+await branchChanged();
+assert.equal(redraws, previousRedraws + 1);
+assert.ok(editor.right().endsWith(" idle-refresh "));
+handlers.session_shutdown();
+assert.equal(branchListeners.size, 0);
 delete ctx.model.name;
 assert.ok(editor.right().startsWith("󰁺 gpt-6.1-sol"));
 // Rendering is display-only: preserve other tools, the edit header and fallback output.
