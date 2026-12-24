@@ -138,14 +138,14 @@ export default function (pi: ExtensionAPI) {
               const left = wrapTextWithAnsi(leftText, leftWidth - gutterWidth);
               const right = wrapTextWithAnsi(rightText, rightWidth - gutterWidth);
               const panel = (text: string, columns: number, number: string, changed: boolean | undefined, added: boolean) => {
-                const gutter = theme.fg(changed ? (added ? "toolDiffAdded" : "toolDiffRemoved") : "muted", number.slice(-numberWidth).padStart(numberWidth))
-                  + theme.fg("muted", " │ ");
+                const gutter = theme.fg(changed ? (row.added && row.removed ? "warning" : added ? "toolDiffAdded" : "toolDiffRemoved") : "muted", number.slice(-numberWidth).padStart(numberWidth))
+                  + theme.fg("dim", " │ ");
                 const content = theme.fg("toolDiffContext", cell(text, columns - gutterWidth));
                 return "\x1b[49m" + gutter + content;
               };
               for (let i = 0; i < Math.max(left.length, right.length); i++) {
-                lines.push(theme.fg("muted", "│ ") + panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)
-                  + theme.fg("muted", " │ ")
+                lines.push(theme.fg("dim", "│ ") + panel(left[i] ?? "", leftWidth, i === 0 ? leftNumber?.[1] ?? "" : "", row.removed, false)
+                  + theme.fg("dim", " │ ")
                   + panel(right[i] ?? "", rightWidth, i === 0 ? rightNumber?.[1] ?? "" : "", row.added, true));
               }
             }

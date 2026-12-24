@@ -82,7 +82,7 @@ const ctx = {
     theme: {
       bold(text) { bold.push(text); return `\x1b[1m${text}\x1b[22m`; },
       fg(role, text) {
-        assert.ok(["warning", "mdLink", "success", "accent", "muted", "mdCode", "toolDiffRemoved", "toolDiffAdded", "toolDiffContext"].includes(role), `Unknown theme color: ${role}`);
+        assert.ok(["warning", "mdLink", "success", "accent", "muted", "dim", "mdCode", "toolDiffRemoved", "toolDiffAdded", "toolDiffContext"].includes(role), `Unknown theme color: ${role}`);
         colors.push([role, text]);
         return text;
       },
@@ -219,10 +219,14 @@ assert.ok(!lines.some((line) => /Before|After/.test(line)));
 assert.match(lines[1], /2 │ old\s+│\s+2 │ new/);
 assert.match(lines[2], /^│\s+│\s+│\s+3 │ extra/);
 assert.ok(lines.every((line) => line.startsWith("│ ")));
+assert.ok(colors.filter(([, text]) => text.includes("│")).every(([role]) => role === "dim"));
 assert.match(lines[3], /3 │ after\s+│\s+4 │ after/);
 assert.match(lines[5], /9 │ gone\s+│\s+│\s*$/);
-assert.ok(colors.some(([role, text]) => role === "toolDiffRemoved" && text.trim() === "2"));
-assert.ok(colors.some(([role, text]) => role === "toolDiffAdded" && text.trim() === "2"));
+assert.equal(colors.filter(([role, text]) => role === "warning" && text.trim() === "2").length, 2);
+assert.ok(colors.some(([role, text]) => role === "toolDiffRemoved" && text.trim() === "9"));
+assert.ok(colors.some(([role, text]) => role === "toolDiffAdded" && text.trim() === "3"));
+assert.ok(wrappedInputs.some((text) => text.includes("\x1b[48;5;88m\x1b[36mgone")));
+assert.ok(wrappedInputs.some((text) => text.includes("\x1b[48;5;28m\x1b[36mextra")));
 assert.ok(!colors.some(([role, text]) => (role === "toolDiffRemoved" || role === "toolDiffAdded") && text.includes(" │ ")));
 assert.match(renderDiff("-1 a\n-2 b\n+1 c\n 3 tail")[2], /3 │ tail\s+│\s+2 │ tail/);
 bold.length = 0;
